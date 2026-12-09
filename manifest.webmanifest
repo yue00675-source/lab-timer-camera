@@ -1,0 +1,19 @@
+{
+  "name": "实验定时拍照助手",
+  "short_name": "定时拍照",
+  "description": "自定义不规则时间点自动拍照，支持实验水印、省电黑屏与 CSV/ZIP 导出",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#090d16",
+  "theme_color": "#090d16",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

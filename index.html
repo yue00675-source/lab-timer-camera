@@ -1,0 +1,1353 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>实验定时拍照助手 · Lab Timer Camera</title>
+  <meta name="theme-color" content="#090d16" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background-color: #090d16;
+      color: #e2e8f0;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .font-mono-num {
+      font-variant-numeric: tabular-nums;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    @keyframes shutterFlash {
+      0% { opacity: 0.9; }
+      100% { opacity: 0; }
+    }
+    .flash-active {
+      animation: shutterFlash 380ms ease-out forwards;
+    }
+    /* Custom subtle scrollbar */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0f172a; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 9999px; }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-emerald-500/30">
+
+  <!-- OLED Power-Saving Dim Overlay -->
+  <div id="dimOverlay" class="hidden fixed inset-0 z-50 bg-black flex flex-col items-center justify-center p-6 select-none">
+    <div class="text-slate-500 text-xs uppercase tracking-widest mb-2">实验省电监测模式 · 保持前台运行</div>
+    <div id="dimElapsed" class="font-mono-num text-5xl sm:text-6xl font-bold text-emerald-500/80 tracking-tight">00:00.0</div>
+    <div id="dimNextInfo" class="mt-4 text-sm text-slate-400 font-mono-num text-center">等待下一个拍摄点...</div>
+    <div id="dimProgress" class="mt-2 text-xs text-slate-500">已拍 0 / 3 张</div>
+    <button id="exitDimBtn" type="button" class="mt-10 px-6 py-3 rounded-full border border-slate-700 text-slate-300 text-sm hover:bg-slate-900 active:scale-95 transition">
+      退出省电黑屏
+    </button>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="fixed top-4 right-4 left-4 sm:left-auto sm:w-80 z-40 flex flex-col gap-2 pointer-events-none"></div>
+
+  <!-- Image Lightbox Modal -->
+  <div id="lightboxModal" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-3xl w-full overflow-hidden shadow-2xl">
+      <div class="flex items-center justify-between px-4 py-3 border-b border-slate-800">
+        <div>
+          <h3 id="lightboxTitle" class="text-sm font-semibold text-white">照片预览</h3>
+          <p id="lightboxMeta" class="text-xs text-slate-400 font-mono-num"></p>
+        </div>
+        <button id="closeLightboxBtn" type="button" class="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition" aria-label="关闭">
+          ✕
+        </button>
+      </div>
+      <div class="bg-black flex items-center justify-center max-h-[70vh] overflow-auto">
+        <img id="lightboxImg" src="" alt="实验照片预览" class="max-w-full max-h-[70vh] h-auto object-contain" />
+      </div>
+      <div class="flex items-center justify-end gap-2 px-4 py-3 border-t border-slate-800 bg-slate-900/80">
+        <button id="lightboxDownloadBtn" type="button" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-medium transition">
+          下载此照片
+        </button>
+        <button id="lightboxCloseFooterBtn" type="button" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-medium transition">
+          关闭
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Clear Confirmation Modal -->
+  <div id="confirmModal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-sm w-full p-5 shadow-2xl">
+      <h3 class="text-base font-semibold text-white">确认清空已拍照片？</h3>
+      <p class="mt-2 text-sm text-slate-400">当前列表中的所有实验照片和记录将被清除（已下载到手机的文件不受影响）。</p>
+      <div class="mt-5 flex justify-end gap-2">
+        <button id="cancelClearBtn" type="button" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-medium transition">取消</button>
+        <button id="confirmClearBtn" type="button" class="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-sm font-medium transition">确认清空</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main App Shell -->
+  <div class="max-w-6xl mx-auto px-3 sm:px-5 py-4 sm:py-6 space-y-5">
+
+    <!-- Top Header -->
+    <header class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-900/90 border border-slate-800 rounded-2xl px-4 py-3.5">
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
+          <svg class="w-5 h-5 text-emerald-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/>
+            <circle cx="12" cy="13" r="3"/>
+          </svg>
+        </div>
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <h1 class="text-base sm:text-lg font-bold text-white truncate">实验定时拍照助手</h1>
+            <span id="statusBadge" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-800 text-slate-300 border border-slate-700">
+              <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
+              待机
+            </span>
+          </div>
+          <p class="text-xs text-slate-400 truncate">安卓浏览器直连 · 自定义不规则时间点 · 自动水印与 CSV 日志</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+        <div class="flex items-center bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 flex-1 sm:flex-initial">
+          <label for="expIdInput" class="text-xs text-slate-400 mr-2 whitespace-nowrap">实验编号</label>
+          <input id="expIdInput" type="text" value="EXP-01" maxlength="32" class="bg-transparent text-sm text-white font-mono-num w-28 sm:w-32 focus:outline-none" placeholder="EXP-01" />
+        </div>
+        <span id="wakeLockBadge" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs bg-slate-950 border border-slate-800 text-slate-400 whitespace-nowrap" title="实验开始后自动申请防休眠">
+          <span class="w-2 h-2 rounded-full bg-slate-600"></span>
+          防休眠待机
+        </span>
+      </div>
+    </header>
+
+    <!-- Primary Workspace Grid -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+
+      <!-- Left Column: Camera Viewport & Timer Controls (7 cols) -->
+      <section class="lg:col-span-7 space-y-4">
+        <div class="bg-slate-900/90 border border-slate-800 rounded-2xl overflow-hidden shadow-lg">
+          <!-- Camera Viewport -->
+          <div class="relative bg-black aspect-[4/3] sm:aspect-video w-full overflow-hidden flex items-center justify-center">
+            <video id="cameraVideo" class="w-full h-full object-cover hidden" autoplay playsinline muted></video>
+            <canvas id="simCanvas" class="w-full h-full object-cover hidden" width="1280" height="720"></canvas>
+
+            <!-- Idle / Permission Prompt Overlay -->
+            <div id="cameraPlaceholder" class="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-slate-950/90">
+              <div class="w-14 h-14 rounded-2xl bg-slate-900 border border-slate-800 flex items-center justify-center mb-3 text-slate-400">
+                <svg class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="1.6" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"/>
+                </svg>
+              </div>
+              <p id="cameraStatusMsg" class="text-sm font-medium text-slate-200">点击下方开启手机后置摄像头</p>
+              <p class="mt-1 text-xs text-slate-400 max-w-sm">手机浏览器需通过 HTTPS 或本地服务打开才能授权相机；若当前环境无相机，可先点「模拟相机」体验全流程。</p>
+              <div class="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+                <button id="startCameraBtn" type="button" class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white text-sm font-semibold transition shadow-lg shadow-emerald-950/50">
+                  开启真实相机
+                </button>
+                <button id="startSimBtn" type="button" class="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-200 text-sm font-medium border border-slate-700 transition">
+                  开启模拟相机（测试流程）
+                </button>
+              </div>
+            </div>
+
+            <!-- HUD Top Bar -->
+            <div class="absolute top-3 left-3 right-3 flex items-start justify-between gap-2 pointer-events-none">
+              <div class="bg-black/65 backdrop-blur-md border border-white/10 rounded-xl px-3 py-1.5">
+                <div class="text-[10px] uppercase tracking-wider text-slate-400">已运行时间 (T+)</div>
+                <div id="elapsedDisplay" class="font-mono-num text-xl sm:text-2xl font-bold text-emerald-400 leading-tight">00:00.0</div>
+              </div>
+              <div class="bg-black/65 backdrop-blur-md border border-white/10 rounded-xl px-3 py-1.5 text-right">
+                <div class="text-[10px] uppercase tracking-wider text-slate-400">下一次自动拍照</div>
+                <div id="nextShotDisplay" class="font-mono-num text-sm sm:text-base font-semibold text-amber-300 leading-tight">03:30 后</div>
+              </div>
+            </div>
+
+            <!-- HUD Bottom Info -->
+            <div id="cameraInfoTag" class="hidden absolute bottom-3 left-3 bg-black/60 backdrop-blur-sm text-[11px] font-mono-num text-slate-300 px-2.5 py-1 rounded-lg border border-white/10 pointer-events-none">
+              等待相机信息
+            </div>
+
+            <!-- Shutter Flash Overlay -->
+            <div id="shutterFlash" class="pointer-events-none absolute inset-0 bg-white opacity-0"></div>
+          </div>
+
+          <!-- Camera Settings Bar -->
+          <div class="px-4 py-3 border-t border-slate-800 bg-slate-950/60 flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2 flex-wrap">
+              <button id="switchCameraBtn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium border border-slate-700 transition disabled:opacity-40" disabled>
+                切换前后镜头
+              </button>
+              <select id="resolutionSelect" aria-label="拍摄分辨率" class="px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-200 text-xs border border-slate-700 focus:outline-none focus:border-emerald-500">
+                <option value="1080p" selected>高清 1080p</option>
+                <option value="4k">超清 4K 优先</option>
+                <option value="720p">标准 720p</option>
+              </select>
+              <button id="stopCameraBtn" type="button" class="hidden px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-950/70 hover:text-rose-300 text-slate-300 text-xs font-medium border border-slate-700 transition">
+                关闭相机
+              </button>
+            </div>
+            <button id="dimModeBtn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium border border-slate-700 transition">
+              省电黑屏遮罩
+            </button>
+          </div>
+
+          <!-- Primary Experiment Execution Bar -->
+          <div class="p-4 border-t border-slate-800 flex flex-wrap items-center gap-2.5">
+            <button id="startTimerBtn" type="button" class="flex-1 min-w-[140px] px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white font-semibold text-sm transition shadow-lg shadow-emerald-950/40">
+              开始实验计时
+            </button>
+            <button id="pauseTimerBtn" type="button" class="hidden flex-1 min-w-[120px] px-4 py-3 rounded-xl bg-amber-600 hover:bg-amber-500 active:scale-[0.99] text-white font-semibold text-sm transition">
+              暂停计时
+            </button>
+            <button id="manualSnapBtn" type="button" class="px-4 py-3 rounded-xl bg-sky-600 hover:bg-sky-500 active:scale-[0.99] text-white font-medium text-sm transition">
+              立即手动补拍
+            </button>
+            <button id="resetTimerBtn" type="button" class="px-4 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium text-sm border border-slate-700 transition">
+              重置计时
+            </button>
+          </div>
+        </div>
+
+        <!-- Experiment Capture Preferences -->
+        <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label class="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80 cursor-pointer">
+            <div>
+              <div class="text-xs font-medium text-slate-200">叠加实验数据水印</div>
+              <div class="text-[11px] text-slate-400">照片底部写入编号、T+时间与日期</div>
+            </div>
+            <input id="watermarkToggle" type="checkbox" checked class="w-4 h-4 accent-emerald-500 rounded" />
+          </label>
+          <label class="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80 cursor-pointer">
+            <div>
+              <div class="text-xs font-medium text-slate-200">拍完自动保存文件</div>
+              <div class="text-[11px] text-slate-400">每次到点自动触发浏览器下载</div>
+            </div>
+            <input id="autoDownloadToggle" type="checkbox" checked class="w-4 h-4 accent-emerald-500 rounded" />
+          </label>
+          <label class="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80 cursor-pointer">
+            <div>
+              <div class="text-xs font-medium text-slate-200">拍照提示音</div>
+              <div class="text-[11px] text-slate-400">到达时间点发出轻短提示音</div>
+            </div>
+            <input id="soundToggle" type="checkbox" checked class="w-4 h-4 accent-emerald-500 rounded" />
+          </label>
+          <div class="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80">
+            <div>
+              <div class="text-xs font-medium text-slate-200">图片格式</div>
+              <div class="text-[11px] text-slate-400">JPEG 体积小，PNG 无损</div>
+            </div>
+            <select id="formatSelect" aria-label="图片保存格式" class="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 text-xs border border-slate-700 focus:outline-none">
+              <option value="image/jpeg" selected>JPEG (92%)</option>
+              <option value="image/png">PNG (无损)</option>
+            </select>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Column: Irregular Time Schedule Manager (5 cols) -->
+      <section class="lg:col-span-5 flex flex-col bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-4">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-semibold text-white">自动拍照时间表</h2>
+            <p class="text-xs text-slate-400">支持小数分钟（如 3.5、10.5、14）</p>
+          </div>
+          <span id="scheduleSummary" class="text-xs font-mono-num px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-emerald-400">
+            0 / 3 已完成
+          </span>
+        </div>
+
+        <!-- Add Single Time Point -->
+        <form id="addPointForm" class="space-y-2.5 bg-slate-950/70 border border-slate-800 rounded-xl p-3">
+          <div class="flex gap-2">
+            <input id="timeValueInput" type="number" step="any" min="0" placeholder="例如 3.5" required
+              class="flex-1 min-w-0 px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-sm text-white font-mono-num focus:outline-none focus:border-emerald-500" />
+            <select id="timeUnitSelect" aria-label="时间单位" class="px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-sm text-slate-200 focus:outline-none">
+              <option value="min" selected>分钟后</option>
+              <option value="sec">秒后</option>
+            </select>
+            <button type="submit" class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-medium whitespace-nowrap transition">
+              添加
+            </button>
+          </div>
+          <input id="timeNoteInput" type="text" maxlength="24" placeholder="备注标签（可选，如：滴定后、反应中期）"
+            class="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500" />
+        </form>
+
+        <!-- Batch Import & Quick Presets -->
+        <div class="space-y-2">
+          <div class="flex gap-2">
+            <input id="batchInput" type="text" placeholder="批量分钟，用逗号隔开：0, 3.5, 10.5, 14"
+              class="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 font-mono-num placeholder-slate-500 focus:outline-none focus:border-emerald-500" />
+            <button id="batchImportBtn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium border border-slate-700 whitespace-nowrap transition">
+              批量替换
+            </button>
+          </div>
+          <div class="flex flex-wrap gap-1.5">
+            <button id="presetExampleBtn" type="button" class="px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-[11px] text-slate-300 border border-slate-700/80 transition">
+              默认示例 (3.5, 10.5, 14分)
+            </button>
+            <button id="presetQuickTestBtn" type="button" class="px-2.5 py-1 rounded-lg bg-sky-950/60 hover:bg-sky-900/60 text-[11px] text-sky-300 border border-sky-800/60 transition">
+              快速验证 (5s, 10s, 15s)
+            </button>
+            <button id="addZeroShotBtn" type="button" class="px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-[11px] text-slate-300 border border-slate-700/80 transition">
+              + 加入 0分基准照
+            </button>
+          </div>
+        </div>
+
+        <!-- Schedule Timeline List -->
+        <div id="scheduleList" class="flex-1 min-h-[180px] max-h-[340px] overflow-y-auto space-y-2 pr-1"></div>
+
+        <!-- Android Usage Tip -->
+        <div class="rounded-xl bg-amber-500/10 border border-amber-500/20 px-3 py-2.5 text-xs text-amber-200/90 leading-relaxed">
+          <strong class="text-amber-300">安卓使用提示：</strong>计时期间请保持 Chrome 浏览器在前台显示，勿锁屏或切走应用；长实验建议开启「省电黑屏遮罩」并插上电源。
+        </div>
+      </section>
+    </div>
+
+    <!-- Bottom Section: Captured Photos & Data Export -->
+    <section class="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-4">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="flex items-center gap-2.5">
+          <h2 class="text-sm sm:text-base font-semibold text-white">已拍摄实验记录</h2>
+          <span id="photoCountBadge" class="px-2.5 py-0.5 rounded-full text-xs font-mono-num bg-slate-800 text-slate-300 border border-slate-700">0 张</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="exportCsvBtn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium border border-slate-700 transition disabled:opacity-40" disabled>
+            导出实验日志 (CSV)
+          </button>
+          <button id="exportZipBtn" type="button" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition disabled:opacity-40" disabled>
+            打包下载全部 (ZIP)
+          </button>
+          <button id="clearPhotosBtn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-950/70 hover:text-rose-300 text-slate-300 text-xs font-medium border border-slate-700 transition disabled:opacity-40" disabled>
+            清空记录
+          </button>
+        </div>
+      </div>
+
+      <div id="galleryEmpty" class="py-10 text-center border border-dashed border-slate-800 rounded-xl bg-slate-950/40">
+        <p class="text-sm text-slate-400">暂无实验照片</p>
+        <p class="mt-1 text-xs text-slate-500">开启相机（或模拟相机）后，点击「开始实验计时」或「立即手动补拍」，照片会自动按时间归档在这里。</p>
+      </div>
+
+      <div id="photoGallery" class="hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5"></div>
+    </section>
+
+  </div>
+
+  <!-- Hidden Capture Canvas -->
+  <canvas id="captureCanvas" class="hidden"></canvas>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // -------------------- State --------------------
+      const STORAGE_KEY = 'lab_timer_camera_v1';
+      let state = {
+        expId: 'EXP-01',
+        schedule: [
+          { id: 'pt-1', targetSec: 210, label: '3.5 分钟', note: '节点 1', captured: false },
+          { id: 'pt-2', targetSec: 630, label: '10.5 分钟', note: '节点 2', captured: false },
+          { id: 'pt-3', targetSec: 840, label: '14 分钟', note: '节点 3', captured: false }
+        ],
+        photos: [],
+        timerStatus: 'idle', // idle | running | paused | completed
+        startTimeMs: 0,
+        accumulatedMs: 0,
+        cameraMode: 'none', // none | real | sim
+        facingMode: 'environment',
+        stream: null,
+        wakeLock: null,
+        timerInterval: null,
+        simAnimFrame: null,
+        lightboxPhotoId: null
+      };
+
+      // -------------------- DOM Elements --------------------
+      const els = {
+        expIdInput: document.getElementById('expIdInput'),
+        statusBadge: document.getElementById('statusBadge'),
+        wakeLockBadge: document.getElementById('wakeLockBadge'),
+        cameraVideo: document.getElementById('cameraVideo'),
+        simCanvas: document.getElementById('simCanvas'),
+        captureCanvas: document.getElementById('captureCanvas'),
+        cameraPlaceholder: document.getElementById('cameraPlaceholder'),
+        cameraStatusMsg: document.getElementById('cameraStatusMsg'),
+        cameraInfoTag: document.getElementById('cameraInfoTag'),
+        shutterFlash: document.getElementById('shutterFlash'),
+        elapsedDisplay: document.getElementById('elapsedDisplay'),
+        nextShotDisplay: document.getElementById('nextShotDisplay'),
+        startCameraBtn: document.getElementById('startCameraBtn'),
+        startSimBtn: document.getElementById('startSimBtn'),
+        switchCameraBtn: document.getElementById('switchCameraBtn'),
+        stopCameraBtn: document.getElementById('stopCameraBtn'),
+        resolutionSelect: document.getElementById('resolutionSelect'),
+        dimModeBtn: document.getElementById('dimModeBtn'),
+        dimOverlay: document.getElementById('dimOverlay'),
+        dimElapsed: document.getElementById('dimElapsed'),
+        dimNextInfo: document.getElementById('dimNextInfo'),
+        dimProgress: document.getElementById('dimProgress'),
+        exitDimBtn: document.getElementById('exitDimBtn'),
+        startTimerBtn: document.getElementById('startTimerBtn'),
+        pauseTimerBtn: document.getElementById('pauseTimerBtn'),
+        manualSnapBtn: document.getElementById('manualSnapBtn'),
+        resetTimerBtn: document.getElementById('resetTimerBtn'),
+        watermarkToggle: document.getElementById('watermarkToggle'),
+        autoDownloadToggle: document.getElementById('autoDownloadToggle'),
+        soundToggle: document.getElementById('soundToggle'),
+        formatSelect: document.getElementById('formatSelect'),
+        scheduleSummary: document.getElementById('scheduleSummary'),
+        addPointForm: document.getElementById('addPointForm'),
+        timeValueInput: document.getElementById('timeValueInput'),
+        timeUnitSelect: document.getElementById('timeUnitSelect'),
+        timeNoteInput: document.getElementById('timeNoteInput'),
+        batchInput: document.getElementById('batchInput'),
+        batchImportBtn: document.getElementById('batchImportBtn'),
+        presetExampleBtn: document.getElementById('presetExampleBtn'),
+        presetQuickTestBtn: document.getElementById('presetQuickTestBtn'),
+        addZeroShotBtn: document.getElementById('addZeroShotBtn'),
+        scheduleList: document.getElementById('scheduleList'),
+        photoCountBadge: document.getElementById('photoCountBadge'),
+        exportCsvBtn: document.getElementById('exportCsvBtn'),
+        exportZipBtn: document.getElementById('exportZipBtn'),
+        clearPhotosBtn: document.getElementById('clearPhotosBtn'),
+        galleryEmpty: document.getElementById('galleryEmpty'),
+        photoGallery: document.getElementById('photoGallery'),
+        toastContainer: document.getElementById('toastContainer'),
+        lightboxModal: document.getElementById('lightboxModal'),
+        lightboxTitle: document.getElementById('lightboxTitle'),
+        lightboxMeta: document.getElementById('lightboxMeta'),
+        lightboxImg: document.getElementById('lightboxImg'),
+        closeLightboxBtn: document.getElementById('closeLightboxBtn'),
+        lightboxCloseFooterBtn: document.getElementById('lightboxCloseFooterBtn'),
+        lightboxDownloadBtn: document.getElementById('lightboxDownloadBtn'),
+        confirmModal: document.getElementById('confirmModal'),
+        cancelClearBtn: document.getElementById('cancelClearBtn'),
+        confirmClearBtn: document.getElementById('confirmClearBtn')
+      };
+
+      // -------------------- Helpers --------------------
+      function showToast(message, type) {
+        const colors = {
+          success: 'bg-emerald-950/95 border-emerald-600/60 text-emerald-100',
+          warn: 'bg-amber-950/95 border-amber-600/60 text-amber-100',
+          error: 'bg-rose-950/95 border-rose-600/60 text-rose-100',
+          info: 'bg-slate-900/95 border-slate-700 text-slate-100'
+        };
+        const el = document.createElement('div');
+        el.className = 'pointer-events-auto px-3.5 py-2.5 rounded-xl border text-xs font-medium shadow-xl transition-all duration-300 ' + (colors[type] || colors.info);
+        el.textContent = message;
+        els.toastContainer.appendChild(el);
+        setTimeout(() => {
+          el.style.opacity = '0';
+          el.style.transform = 'translateY(-6px)';
+          setTimeout(() => el.remove(), 300);
+        }, 2800);
+      }
+
+      function formatDuration(totalSec, withTenth) {
+        const safeSec = Math.max(0, totalSec);
+        const mins = Math.floor(safeSec / 60);
+        const secs = Math.floor(safeSec % 60);
+        const tenth = Math.floor((safeSec - Math.floor(safeSec)) * 10);
+        const mm = String(mins).padStart(2, '0');
+        const ss = String(secs).padStart(2, '0');
+        return withTenth ? `${mm}:${ss}.${tenth}` : `${mm}:${ss}`;
+      }
+
+      function formatTargetLabel(sec) {
+        if (sec === 0) return '0 分钟 (初始)';
+        if (sec < 60) return `${Number(sec.toFixed(1))} 秒`;
+        const mins = sec / 60;
+        if (Math.abs(mins - Math.round(mins * 100) / 100) < 0.001) {
+          return `${parseFloat(mins.toFixed(2))} 分钟`;
+        }
+        return `${formatDuration(sec, false)}`;
+      }
+
+      function formatWallTime(date) {
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+      }
+
+      function formatFileStamp(date) {
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}_${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+      }
+
+      function getElapsedMs() {
+        if (state.timerStatus === 'running') {
+          return state.accumulatedMs + (Date.now() - state.startTimeMs);
+        }
+        return state.accumulatedMs;
+      }
+
+      function saveSettings() {
+        try {
+          const payload = {
+            expId: state.expId,
+            schedule: state.schedule.map(s => ({ id: s.id, targetSec: s.targetSec, label: s.label, note: s.note }))
+          };
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+        } catch (e) { /* ignore storage errors in restricted environments */ }
+      }
+
+      function loadSettings() {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (!raw) return;
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed.expId === 'string' && parsed.expId.trim()) {
+            state.expId = parsed.expId.trim();
+            els.expIdInput.value = state.expId;
+          }
+          if (parsed && Array.isArray(parsed.schedule) && parsed.schedule.length > 0) {
+            state.schedule = parsed.schedule
+              .filter(s => typeof s.targetSec === 'number' && !isNaN(s.targetSec) && s.targetSec >= 0)
+              .map((s, idx) => ({
+                id: s.id || ('pt-' + Date.now() + '-' + idx),
+                targetSec: s.targetSec,
+                label: s.label || formatTargetLabel(s.targetSec),
+                note: s.note || '',
+                captured: false
+              }))
+              .sort((a, b) => a.targetSec - b.targetSec);
+          }
+        } catch (e) { /* ignore */ }
+      }
+
+      // -------------------- Audio Beep (Web Audio API) --------------------
+      let audioCtx = null;
+      function playShutterBeep() {
+        if (!els.soundToggle.checked) return;
+        try {
+          const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+          if (!AudioContextClass) return;
+          if (!audioCtx) audioCtx = new AudioContextClass();
+          if (audioCtx.state === 'suspended') audioCtx.resume();
+          const osc = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(1046, audioCtx.currentTime);
+          osc.frequency.exponentialRampToValueAtTime(1568, audioCtx.currentTime + 0.08);
+          gain.gain.setValueAtTime(0.14, audioCtx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.14);
+          osc.connect(gain);
+          gain.connect(audioCtx.destination);
+          osc.start();
+          osc.stop(audioCtx.currentTime + 0.15);
+        } catch (e) { /* ignore audio errors */ }
+      }
+
+      // -------------------- Wake Lock --------------------
+      async function requestWakeLock() {
+        if (!('wakeLock' in navigator)) {
+          els.wakeLockBadge.innerHTML = '<span class="w-2 h-2 rounded-full bg-amber-500"></span>需手动常亮';
+          return;
+        }
+        try {
+          state.wakeLock = await navigator.wakeLock.request('screen');
+          els.wakeLockBadge.innerHTML = '<span class="w-2 h-2 rounded-full bg-emerald-400"></span>屏幕防休眠中';
+          els.wakeLockBadge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs bg-emerald-950/60 border border-emerald-700/60 text-emerald-300 whitespace-nowrap';
+          state.wakeLock.addEventListener('release', () => {
+            if (state.timerStatus !== 'running') {
+              els.wakeLockBadge.innerHTML = '<span class="w-2 h-2 rounded-full bg-slate-600"></span>防休眠待机';
+              els.wakeLockBadge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs bg-slate-950 border border-slate-800 text-slate-400 whitespace-nowrap';
+            }
+          });
+        } catch (e) {
+          els.wakeLockBadge.innerHTML = '<span class="w-2 h-2 rounded-full bg-amber-500"></span>需手动常亮';
+        }
+      }
+
+      async function releaseWakeLock() {
+        if (state.wakeLock) {
+          try { await state.wakeLock.release(); } catch (e) {}
+          state.wakeLock = null;
+        }
+        els.wakeLockBadge.innerHTML = '<span class="w-2 h-2 rounded-full bg-slate-600"></span>防休眠待机';
+        els.wakeLockBadge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs bg-slate-950 border border-slate-800 text-slate-400 whitespace-nowrap';
+      }
+
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && state.timerStatus === 'running') {
+          requestWakeLock();
+        }
+      });
+
+      // -------------------- Camera & Simulator --------------------
+      function getResolutionConstraints() {
+        const val = els.resolutionSelect.value;
+        if (val === '4k') return { width: { ideal: 3840 }, height: { ideal: 2160 } };
+        if (val === '720p') return { width: { ideal: 1280 }, height: { ideal: 720 } };
+        return { width: { ideal: 1920 }, height: { ideal: 1080 } };
+      }
+
+      function stopCamera() {
+        if (state.stream) {
+          state.stream.getTracks().forEach(t => t.stop());
+          state.stream = null;
+        }
+        if (state.simAnimFrame) {
+          cancelAnimationFrame(state.simAnimFrame);
+          state.simAnimFrame = null;
+        }
+        state.cameraMode = 'none';
+        els.cameraVideo.srcObject = null;
+        els.cameraVideo.classList.add('hidden');
+        els.simCanvas.classList.add('hidden');
+        els.cameraPlaceholder.classList.remove('hidden');
+        els.cameraInfoTag.classList.add('hidden');
+        els.stopCameraBtn.classList.add('hidden');
+        els.switchCameraBtn.disabled = true;
+      }
+
+      async function startRealCamera() {
+        stopCamera();
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          els.cameraStatusMsg.textContent = '当前浏览器不支持直接调用相机（请用 HTTPS 打开，或使用模拟相机测试）';
+          showToast('当前环境不支持相机接口，可切换模拟相机测试', 'warn');
+          return;
+        }
+        try {
+          const res = getResolutionConstraints();
+          const constraints = {
+            audio: false,
+            video: {
+              facingMode: { ideal: state.facingMode },
+              width: res.width,
+              height: res.height
+            }
+          };
+          const stream = await navigator.mediaDevices.getUserMedia(constraints);
+          state.stream = stream;
+          state.cameraMode = 'real';
+          els.cameraVideo.srcObject = stream;
+          await els.cameraVideo.play();
+          els.cameraPlaceholder.classList.add('hidden');
+          els.cameraVideo.classList.remove('hidden');
+          els.stopCameraBtn.classList.remove('hidden');
+          els.switchCameraBtn.disabled = false;
+
+          const track = stream.getVideoTracks()[0];
+          const settings = track.getSettings ? track.getSettings() : {};
+          const w = settings.width || els.cameraVideo.videoWidth || '?';
+          const h = settings.height || els.cameraVideo.videoHeight || '?';
+          const lensText = state.facingMode === 'environment' ? '后置镜头' : '前置镜头';
+          els.cameraInfoTag.textContent = `真实相机 · ${lensText} · ${w}×${h}`;
+          els.cameraInfoTag.classList.remove('hidden');
+          showToast(`已开启相机 (${w}×${h})`, 'success');
+        } catch (err) {
+          els.cameraStatusMsg.textContent = '无法获取相机权限（可能被拒绝或非 HTTPS 页面），可先用「模拟相机」测试';
+          showToast('相机启动失败：' + (err.name || '权限受限'), 'error');
+        }
+      }
+
+      function startSimCamera() {
+        stopCamera();
+        state.cameraMode = 'sim';
+        els.cameraPlaceholder.classList.add('hidden');
+        els.simCanvas.classList.remove('hidden');
+        els.stopCameraBtn.classList.remove('hidden');
+        els.switchCameraBtn.disabled = true;
+        els.cameraInfoTag.textContent = '模拟实验画面 · 1280×720';
+        els.cameraInfoTag.classList.remove('hidden');
+        showToast('已启动模拟相机，可直接测试自动定时拍照', 'info');
+
+        const ctx = els.simCanvas.getContext('2d');
+        function renderSimFrame() {
+          if (state.cameraMode !== 'sim') return;
+          const w = els.simCanvas.width;
+          const h = els.simCanvas.height;
+          const elapsedSec = getElapsedMs() / 1000;
+          const progress = Math.min(1, elapsedSec / 900); // color shift over 15 min
+
+          // Lab bench gradient background
+          const bg = ctx.createLinearGradient(0, 0, 0, h);
+          bg.addColorStop(0, '#0f172a');
+          bg.addColorStop(1, '#1e293b');
+          ctx.fillStyle = bg;
+          ctx.fillRect(0, 0, w, h);
+
+          // Subtle measurement grid
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.1)';
+          ctx.lineWidth = 1;
+          for (let x = 0; x < w; x += 64) {
+            ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+          }
+          for (let y = 0; y < h; y += 64) {
+            ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+          }
+
+          // Animated reaction beaker in center
+          const cx = w / 2;
+          const cy = h / 2 + 20;
+          const bw = 220;
+          const bh = 280;
+          const bx = cx - bw / 2;
+          const by = cy - bh / 2;
+
+          // Liquid color transitions from cyan to emerald/amber over time
+          const hue = 190 - Math.min(140, (elapsedSec * 2.5) % 140);
+          const liquidHeight = 165 + Math.sin(Date.now() / 600) * 4;
+          ctx.fillStyle = `hsla(${hue}, 78%, 48%, 0.72)`;
+          ctx.fillRect(bx + 8, by + bh - liquidHeight, bw - 16, liquidHeight - 8);
+
+          // Rising bubbles
+          ctx.fillStyle = 'rgba(255,255,255,0.45)';
+          const t = Date.now() / 1000;
+          for (let i = 0; i < 10; i++) {
+            const bxPos = bx + 26 + ((i * 37) % (bw - 52));
+            const byPos = by + bh - 16 - ((t * (28 + (i % 4) * 10) + i * 25) % (liquidHeight - 24));
+            ctx.beginPath();
+            ctx.arc(bxPos, byPos, 3 + (i % 3) * 1.8, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          // Beaker glass outline & graduations
+          ctx.strokeStyle = '#cbd5e1';
+          ctx.lineWidth = 5;
+          ctx.beginPath();
+          ctx.moveTo(bx - 12, by);
+          ctx.lineTo(bx, by + 12);
+          ctx.lineTo(bx, by + bh);
+          ctx.lineTo(bx + bw, by + bh);
+          ctx.lineTo(bx + bw, by);
+          ctx.stroke();
+
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = '18px monospace';
+          for (let m = 1; m <= 4; m++) {
+            const my = by + bh - m * 55;
+            ctx.fillRect(bx + bw - 34, my, 24, 2);
+            ctx.fillText(`${m * 50}mL`, bx + bw + 14, my + 6);
+          }
+
+          // Live sensor readout text on simulated frame
+          ctx.fillStyle = '#e2e8f0';
+          ctx.font = 'bold 26px monospace';
+          ctx.fillText(`SIMULATED LAB FEED · ${state.expId}`, 44, h - 90);
+          ctx.fillStyle = '#34d399';
+          ctx.font = '22px monospace';
+          ctx.fillText(`WALL: ${formatWallTime(new Date())}   |   ELAPSED: T+${formatDuration(elapsedSec, true)}`, 44, h - 52);
+
+          state.simAnimFrame = requestAnimationFrame(renderSimFrame);
+        }
+        renderSimFrame();
+      }
+
+      // -------------------- Capture Photo --------------------
+      function triggerFlash() {
+        els.shutterFlash.classList.remove('flash-active');
+        void els.shutterFlash.offsetWidth;
+        els.shutterFlash.classList.add('flash-active');
+      }
+
+      function downloadDataUrl(dataUrl, filename) {
+        const a = document.createElement('a');
+        a.href = dataUrl;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+
+      function capturePhoto(meta) {
+        if (state.cameraMode === 'none') {
+          showToast('请先开启真实相机或模拟相机', 'warn');
+          return false;
+        }
+
+        const source = state.cameraMode === 'real' ? els.cameraVideo : els.simCanvas;
+        const srcW = state.cameraMode === 'real' ? (els.cameraVideo.videoWidth || 1280) : els.simCanvas.width;
+        const srcH = state.cameraMode === 'real' ? (els.cameraVideo.videoHeight || 720) : els.simCanvas.height;
+
+        const canvas = els.captureCanvas;
+        canvas.width = srcW;
+        canvas.height = srcH;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(source, 0, 0, srcW, srcH);
+
+        const now = new Date();
+        const elapsedSec = getElapsedMs() / 1000;
+        const expId = (els.expIdInput.value.trim() || 'EXP-01').replace(/[^\w\-\u4e00-\u9fa5]/g, '_');
+        state.expId = expId;
+
+        // Optional experimental data watermark bar
+        if (els.watermarkToggle.checked) {
+          const barH = Math.max(42, Math.round(srcH * 0.065));
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
+          ctx.fillRect(0, srcH - barH, srcW, barH);
+
+          const fontSize = Math.max(16, Math.round(barH * 0.45));
+          ctx.font = `600 ${fontSize}px monospace`;
+          ctx.fillStyle = '#34d399';
+          const leftText = `${expId}  |  T+${formatDuration(elapsedSec, true)}  (${meta.tag})`;
+          ctx.fillText(leftText, 18, srcH - Math.round((barH - fontSize) / 2) - 2);
+
+          ctx.fillStyle = '#e2e8f0';
+          const rightText = formatWallTime(now);
+          const textW = ctx.measureText(rightText).width;
+          ctx.fillText(rightText, srcW - textW - 18, srcH - Math.round((barH - fontSize) / 2) - 2);
+        }
+
+        const mime = els.formatSelect.value;
+        const ext = mime === 'image/png' ? 'png' : 'jpg';
+        const dataUrl = canvas.toDataURL(mime, 0.92);
+        const minsPart = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
+        const secsPart = String(Math.floor(elapsedSec % 60)).padStart(2, '0');
+        const filename = `${expId}_T${minsPart}m${secsPart}s_${formatFileStamp(now)}.${ext}`;
+
+        const photoRecord = {
+          id: 'ph-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+          shotNo: state.photos.length + 1,
+          expId: expId,
+          targetSec: meta.targetSec,
+          targetLabel: meta.tag,
+          note: meta.note || '',
+          actualElapsedSec: Number(elapsedSec.toFixed(2)),
+          wallTime: formatWallTime(now),
+          resolution: `${srcW}×${srcH}`,
+          filename: filename,
+          dataUrl: dataUrl
+        };
+
+        state.photos.push(photoRecord);
+        triggerFlash();
+        playShutterBeep();
+        renderGallery();
+
+        if (els.autoDownloadToggle.checked) {
+          downloadDataUrl(dataUrl, filename);
+        }
+
+        showToast(`已拍摄 #${photoRecord.shotNo} (${meta.tag})`, 'success');
+        return true;
+      }
+
+      // -------------------- Timer Engine --------------------
+      function updateStatusUI() {
+        const map = {
+          idle: ['bg-slate-800 text-slate-300 border-slate-700', 'bg-slate-400', '待机'],
+          running: ['bg-emerald-950/80 text-emerald-300 border-emerald-700/70', 'bg-emerald-400 animate-pulse', '实验计时中'],
+          paused: ['bg-amber-950/80 text-amber-300 border-amber-700/70', 'bg-amber-400', '已暂停'],
+          completed: ['bg-sky-950/80 text-sky-300 border-sky-700/70', 'bg-sky-400', '全部节点已完成']
+        };
+        const cfg = map[state.timerStatus] || map.idle;
+        els.statusBadge.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium border ' + cfg[0];
+        els.statusBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${cfg[1]}"></span>${cfg[2]}`;
+
+        if (state.timerStatus === 'running') {
+          els.startTimerBtn.classList.add('hidden');
+          els.pauseTimerBtn.classList.remove('hidden');
+          els.pauseTimerBtn.textContent = '暂停计时';
+        } else if (state.timerStatus === 'paused') {
+          els.startTimerBtn.classList.remove('hidden');
+          els.startTimerBtn.textContent = '继续实验计时';
+          els.pauseTimerBtn.classList.add('hidden');
+        } else {
+          els.startTimerBtn.classList.remove('hidden');
+          els.startTimerBtn.textContent = state.timerStatus === 'completed' ? '重新开始实验' : '开始实验计时';
+          els.pauseTimerBtn.classList.add('hidden');
+        }
+      }
+
+      function updateTimerDisplay() {
+        const elapsedSec = getElapsedMs() / 1000;
+        const formatted = formatDuration(elapsedSec, true);
+        els.elapsedDisplay.textContent = formatted;
+        els.dimElapsed.textContent = formatted;
+
+        const pending = state.schedule.filter(s => !s.captured).sort((a, b) => a.targetSec - b.targetSec);
+        const doneCount = state.schedule.length - pending.length;
+        els.scheduleSummary.textContent = `${doneCount} / ${state.schedule.length} 已完成`;
+        els.dimProgress.textContent = `已拍 ${doneCount} / ${state.schedule.length} 张`;
+
+        if (pending.length === 0) {
+          const text = state.schedule.length > 0 ? '全部已完成' : '未设置时间点';
+          els.nextShotDisplay.textContent = text;
+          els.dimNextInfo.textContent = text;
+        } else {
+          const next = pending[0];
+          const remain = Math.max(0, next.targetSec - elapsedSec);
+          els.nextShotDisplay.textContent = `${formatDuration(remain, false)} 后 (${next.label})`;
+          els.dimNextInfo.textContent = `下次拍照：${formatDuration(remain, false)} 后（${next.label}${next.note ? ' · ' + next.note : ''}）`;
+        }
+      }
+
+      function tickTimer() {
+        if (state.timerStatus !== 'running') return;
+        const elapsedSec = getElapsedMs() / 1000;
+
+        let capturedAny = false;
+        for (const item of state.schedule) {
+          if (!item.captured && elapsedSec >= item.targetSec) {
+            item.captured = true;
+            capturedAny = true;
+            capturePhoto({
+              targetSec: item.targetSec,
+              tag: `计划 ${item.label}`,
+              note: item.note
+            });
+          }
+        }
+
+        if (capturedAny) {
+          renderScheduleList();
+          const remaining = state.schedule.some(s => !s.captured);
+          if (!remaining && state.schedule.length > 0) {
+            state.accumulatedMs = getElapsedMs();
+            state.timerStatus = 'completed';
+            clearInterval(state.timerInterval);
+            state.timerInterval = null;
+            releaseWakeLock();
+            updateStatusUI();
+            showToast('所有设定时间点已全部拍摄完成！', 'success');
+          }
+        }
+        updateTimerDisplay();
+      }
+
+      function startTimer() {
+        if (state.schedule.length === 0) {
+          showToast('请先添加至少一个定时拍照时间点', 'warn');
+          return;
+        }
+        if (state.cameraMode === 'none') {
+          showToast('请先开启真实相机或模拟相机', 'warn');
+          return;
+        }
+        if (state.timerStatus === 'completed') {
+          state.accumulatedMs = 0;
+          state.schedule.forEach(s => { s.captured = false; });
+          renderScheduleList();
+        }
+        state.startTimeMs = Date.now();
+        state.timerStatus = 'running';
+        updateStatusUI();
+        requestWakeLock();
+
+        if (state.timerInterval) clearInterval(state.timerInterval);
+        // Immediate check in case 0-second baseline shot exists
+        tickTimer();
+        state.timerInterval = setInterval(tickTimer, 100);
+        showToast('实验计时已开始，请保持页面在前台', 'info');
+      }
+
+      function pauseTimer() {
+        if (state.timerStatus !== 'running') return;
+        state.accumulatedMs = getElapsedMs();
+        state.timerStatus = 'paused';
+        if (state.timerInterval) {
+          clearInterval(state.timerInterval);
+          state.timerInterval = null;
+        }
+        releaseWakeLock();
+        updateStatusUI();
+        updateTimerDisplay();
+        showToast('实验计时已暂停', 'warn');
+      }
+
+      function resetTimer() {
+        if (state.timerInterval) {
+          clearInterval(state.timerInterval);
+          state.timerInterval = null;
+        }
+        state.timerStatus = 'idle';
+        state.accumulatedMs = 0;
+        state.startTimeMs = 0;
+        state.schedule.forEach(s => { s.captured = false; });
+        releaseWakeLock();
+        updateStatusUI();
+        renderScheduleList();
+        updateTimerDisplay();
+        showToast('计时器与节点状态已重置', 'info');
+      }
+
+      // -------------------- Render Schedule & Gallery --------------------
+      function renderScheduleList() {
+        state.schedule.sort((a, b) => a.targetSec - b.targetSec);
+        els.scheduleList.innerHTML = '';
+
+        if (state.schedule.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'py-8 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl';
+          empty.textContent = '暂无时间点，请在上方添加或选择预设';
+          els.scheduleList.appendChild(empty);
+          updateTimerDisplay();
+          return;
+        }
+
+        const nextPending = state.schedule.find(s => !s.captured);
+
+        state.schedule.forEach((item, index) => {
+          const isNext = nextPending && nextPending.id === item.id && state.timerStatus === 'running';
+          const row = document.createElement('div');
+          row.className = 'flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border transition ' + (
+            item.captured
+              ? 'bg-emerald-950/25 border-emerald-800/40'
+              : isNext
+                ? 'bg-amber-950/25 border-amber-600/50'
+                : 'bg-slate-950/70 border-slate-800'
+          );
+
+          const statusHtml = item.captured
+            ? '<span class="px-2 py-0.5 rounded-md text-[11px] font-medium bg-emerald-500/20 text-emerald-300">已拍摄</span>'
+            : isNext
+              ? '<span class="px-2 py-0.5 rounded-md text-[11px] font-medium bg-amber-500/20 text-amber-300">即将拍摄</span>'
+              : '<span class="px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-800 text-slate-400">等待中</span>';
+
+          row.innerHTML = `
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span class="w-5 h-5 rounded-md bg-slate-800 text-slate-400 text-[11px] font-mono-num flex items-center justify-center shrink-0">${index + 1}</span>
+              <div class="min-w-0">
+                <div class="flex items-center gap-2">
+                  <span class="text-sm font-semibold font-mono-num text-white">T+${formatDuration(item.targetSec, false)}</span>
+                  <span class="text-xs text-slate-400">(${item.label})</span>
+                </div>
+                ${item.note ? `<div class="text-[11px] text-slate-400 truncate">${escapeHtml(item.note)}</div>` : ''}
+              </div>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              ${statusHtml}
+              <button type="button" data-del-id="${item.id}" class="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-950/40 transition" title="删除此时间点" aria-label="删除此时间点">
+                ✕
+              </button>
+            </div>
+          `;
+          els.scheduleList.appendChild(row);
+        });
+
+        updateTimerDisplay();
+      }
+
+      function escapeHtml(str) {
+        return String(str).replace(/[&<>"']/g, (m) => ({
+          '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[m]));
+      }
+
+      function renderGallery() {
+        const count = state.photos.length;
+        els.photoCountBadge.textContent = `${count} 张`;
+        els.exportCsvBtn.disabled = count === 0;
+        els.exportZipBtn.disabled = count === 0;
+        els.clearPhotosBtn.disabled = count === 0;
+
+        if (count === 0) {
+          els.galleryEmpty.classList.remove('hidden');
+          els.photoGallery.classList.add('hidden');
+          els.photoGallery.innerHTML = '';
+          return;
+        }
+
+        els.galleryEmpty.classList.add('hidden');
+        els.photoGallery.classList.remove('hidden');
+        els.photoGallery.innerHTML = '';
+
+        // Show newest first
+        const sorted = [...state.photos].reverse();
+        sorted.forEach(p => {
+          const card = document.createElement('div');
+          card.className = 'bg-slate-950 border border-slate-800 rounded-xl overflow-hidden flex flex-col';
+          card.innerHTML = `
+            <div class="relative aspect-video bg-black cursor-pointer group overflow-hidden" data-view-id="${p.id}">
+              <img src="${p.dataUrl}" alt="${escapeHtml(p.filename)}" class="w-full h-full object-cover group-hover:scale-[1.02] transition duration-200" />
+              <span class="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-black/70 text-[11px] font-mono-num text-emerald-300 border border-white/10">#${p.shotNo} · T+${formatDuration(p.actualElapsedSec, true)}</span>
+            </div>
+            <div class="p-3 flex-1 flex flex-col justify-between gap-2">
+              <div>
+                <div class="text-xs font-semibold text-white truncate">${escapeHtml(p.targetLabel)}${p.note ? ' · ' + escapeHtml(p.note) : ''}</div>
+                <div class="mt-0.5 text-[11px] font-mono-num text-slate-400">${p.wallTime} · ${p.resolution}</div>
+              </div>
+              <div class="flex items-center gap-2 pt-1">
+                <button type="button" data-dl-id="${p.id}" class="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-emerald-600 text-slate-200 hover:text-white text-xs font-medium transition">
+                  下载图片
+                </button>
+                <button type="button" data-remove-photo-id="${p.id}" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-rose-950/70 text-slate-400 hover:text-rose-300 text-xs border border-slate-800 transition">
+                  删除
+                </button>
+              </div>
+            </div>
+          `;
+          els.photoGallery.appendChild(card);
+        });
+      }
+
+      // -------------------- CSV & ZIP Export --------------------
+      function buildCsvContent() {
+        const headers = ['Shot_No', 'Experiment_ID', 'Scheduled_Target', 'Note', 'Actual_Elapsed_Sec', 'Wall_Timestamp', 'Resolution', 'Filename'];
+        const rows = state.photos.map(p => [
+          p.shotNo,
+          p.expId,
+          p.targetLabel,
+          p.note,
+          p.actualElapsedSec,
+          p.wallTime,
+          p.resolution,
+          p.filename
+        ].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','));
+        return '\uFEFF' + [headers.join(','), ...rows].join('\n');
+      }
+
+      function exportCsv() {
+        if (state.photos.length === 0) return;
+        const csv = buildCsvContent();
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        downloadDataUrl(url, `${state.expId}_log_${formatFileStamp(new Date())}.csv`);
+        setTimeout(() => URL.revokeObjectURL(url), 2000);
+        showToast('已导出实验拍摄日志 (CSV)', 'success');
+      }
+
+      async function exportZip() {
+        if (state.photos.length === 0) return;
+        if (typeof JSZip === 'undefined') {
+          showToast('打包组件未加载，请使用单张下载和 CSV 导出', 'warn');
+          return;
+        }
+        try {
+          els.exportZipBtn.disabled = true;
+          els.exportZipBtn.textContent = '正在打包...';
+          const zip = new JSZip();
+          zip.file(`${state.expId}_log.csv`, buildCsvContent());
+          for (const p of state.photos) {
+            const base64 = p.dataUrl.split(',')[1];
+            zip.file(p.filename, base64, { base64: true });
+          }
+          const blob = await zip.generateAsync({ type: 'blob' });
+          const url = URL.createObjectURL(blob);
+          downloadDataUrl(url, `${state.expId}_photos_${formatFileStamp(new Date())}.zip`);
+          setTimeout(() => URL.revokeObjectURL(url), 3000);
+          showToast(`已打包下载 ${state.photos.length} 张照片与 CSV 日志`, 'success');
+        } catch (err) {
+          showToast('ZIP 打包失败，请尝试逐张下载', 'error');
+        } finally {
+          els.exportZipBtn.disabled = state.photos.length === 0;
+          els.exportZipBtn.textContent = '打包下载全部 (ZIP)';
+        }
+      }
+
+      // -------------------- Event Bindings --------------------
+      els.expIdInput.addEventListener('input', () => {
+        state.expId = els.expIdInput.value.trim() || 'EXP-01';
+        saveSettings();
+      });
+
+      els.startCameraBtn.addEventListener('click', startRealCamera);
+      els.startSimBtn.addEventListener('click', startSimCamera);
+      els.stopCameraBtn.addEventListener('click', () => {
+        stopCamera();
+        showToast('已关闭相机', 'info');
+      });
+
+      els.switchCameraBtn.addEventListener('click', () => {
+        state.facingMode = state.facingMode === 'environment' ? 'user' : 'environment';
+        if (state.cameraMode === 'real') startRealCamera();
+      });
+
+      els.resolutionSelect.addEventListener('change', () => {
+        if (state.cameraMode === 'real') startRealCamera();
+      });
+
+      els.dimModeBtn.addEventListener('click', () => {
+        els.dimOverlay.classList.remove('hidden');
+      });
+      els.exitDimBtn.addEventListener('click', () => {
+        els.dimOverlay.classList.add('hidden');
+      });
+
+      els.startTimerBtn.addEventListener('click', startTimer);
+      els.pauseTimerBtn.addEventListener('click', pauseTimer);
+      els.resetTimerBtn.addEventListener('click', resetTimer);
+
+      els.manualSnapBtn.addEventListener('click', () => {
+        capturePhoto({ targetSec: null, tag: '手动补拍', note: '人工触发' });
+      });
+
+      els.addPointForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const raw = parseFloat(els.timeValueInput.value);
+        if (isNaN(raw) || raw < 0) {
+          showToast('请输入有效的时间数值', 'warn');
+          return;
+        }
+        const unit = els.timeUnitSelect.value;
+        const targetSec = unit === 'min' ? Math.round(raw * 60 * 10) / 10 : Math.round(raw * 10) / 10;
+        const note = els.timeNoteInput.value.trim();
+
+        const elapsedSec = getElapsedMs() / 1000;
+        state.schedule.push({
+          id: 'pt-' + Date.now() + '-' + Math.random().toString(36).slice(2, 5),
+          targetSec: targetSec,
+          label: formatTargetLabel(targetSec),
+          note: note,
+          captured: state.timerStatus !== 'idle' && targetSec <= elapsedSec
+        });
+        els.timeValueInput.value = '';
+        els.timeNoteInput.value = '';
+        saveSettings();
+        renderScheduleList();
+        showToast(`已添加时间点：${formatTargetLabel(targetSec)}`, 'success');
+      });
+
+      els.batchImportBtn.addEventListener('click', () => {
+        const raw = els.batchInput.value.trim();
+        if (!raw) {
+          showToast('请先输入分钟列表，例如：3.5, 10.5, 14', 'warn');
+          return;
+        }
+        const nums = raw.split(/[\s,，、;；]+/).map(s => parseFloat(s)).filter(n => !isNaN(n) && n >= 0);
+        if (nums.length === 0) {
+          showToast('未识别到有效数字，请用逗号分隔分钟数', 'error');
+          return;
+        }
+        state.schedule = nums.map((m, idx) => {
+          const sec = Math.round(m * 60 * 10) / 10;
+          return {
+            id: 'pt-' + Date.now() + '-' + idx,
+            targetSec: sec,
+            label: formatTargetLabel(sec),
+            note: `节点 ${idx + 1}`,
+            captured: false
+          };
+        }).sort((a, b) => a.targetSec - b.targetSec);
+        els.batchInput.value = '';
+        saveSettings();
+        renderScheduleList();
+        showToast(`已导入 ${state.schedule.length} 个拍照时间点`, 'success');
+      });
+
+      els.presetExampleBtn.addEventListener('click', () => {
+        state.schedule = [
+          { id: 'pt-ex1', targetSec: 210, label: '3.5 分钟', note: '节点 1', captured: false },
+          { id: 'pt-ex2', targetSec: 630, label: '10.5 分钟', note: '节点 2', captured: false },
+          { id: 'pt-ex3', targetSec: 840, label: '14 分钟', note: '节点 3', captured: false }
+        ];
+        saveSettings();
+        renderScheduleList();
+        showToast('已载入默认示例 (3.5, 10.5, 14 分钟)', 'info');
+      });
+
+      els.presetQuickTestBtn.addEventListener('click', () => {
+        state.schedule = [
+          { id: 'pt-qt1', targetSec: 5, label: '5 秒', note: '测试 1', captured: false },
+          { id: 'pt-qt2', targetSec: 10, label: '10 秒', note: '测试 2', captured: false },
+          { id: 'pt-qt3', targetSec: 15, label: '15 秒', note: '测试 3', captured: false }
+        ];
+        saveSettings();
+        renderScheduleList();
+        showToast('已载入快速验证表 (5s, 10s, 15s)', 'info');
+      });
+
+      els.addZeroShotBtn.addEventListener('click', () => {
+        if (state.schedule.some(s => s.targetSec === 0)) {
+          showToast('时间表中已有 0 分钟基准照', 'info');
+          return;
+        }
+        state.schedule.unshift({
+          id: 'pt-zero-' + Date.now(),
+          targetSec: 0,
+          label: '0 分钟 (初始)',
+          note: '基准对照',
+          captured: false
+        });
+        saveSettings();
+        renderScheduleList();
+        showToast('已添加 0 分钟初始基准照', 'success');
+      });
+
+      // Delegated schedule delete
+      els.scheduleList.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-del-id]');
+        if (!btn) return;
+        const id = btn.getAttribute('data-del-id');
+        state.schedule = state.schedule.filter(s => s.id !== id);
+        saveSettings();
+        renderScheduleList();
+      });
+
+      // Delegated gallery actions
+      els.photoGallery.addEventListener('click', (e) => {
+        const dlBtn = e.target.closest('[data-dl-id]');
+        if (dlBtn) {
+          const p = state.photos.find(item => item.id === dlBtn.getAttribute('data-dl-id'));
+          if (p) downloadDataUrl(p.dataUrl, p.filename);
+          return;
+        }
+        const rmBtn = e.target.closest('[data-remove-photo-id]');
+        if (rmBtn) {
+          const id = rmBtn.getAttribute('data-remove-photo-id');
+          state.photos = state.photos.filter(item => item.id !== id);
+          renderGallery();
+          return;
+        }
+        const viewEl = e.target.closest('[data-view-id]');
+        if (viewEl) {
+          const p = state.photos.find(item => item.id === viewEl.getAttribute('data-view-id'));
+          if (p) {
+            state.lightboxPhotoId = p.id;
+            els.lightboxTitle.textContent = `#${p.shotNo} · ${p.targetLabel}${p.note ? ' (' + p.note + ')' : ''}`;
+            els.lightboxMeta.textContent = `${p.filename} · ${p.wallTime} · ${p.resolution}`;
+            els.lightboxImg.src = p.dataUrl;
+            els.lightboxModal.classList.remove('hidden');
+          }
+        }
+      });
+
+      // Lightbox controls
+      function closeLightbox() {
+        els.lightboxModal.classList.add('hidden');
+        state.lightboxPhotoId = null;
+      }
+      els.closeLightboxBtn.addEventListener('click', closeLightbox);
+      els.lightboxCloseFooterBtn.addEventListener('click', closeLightbox);
+      els.lightboxDownloadBtn.addEventListener('click', () => {
+        const p = state.photos.find(item => item.id === state.lightboxPhotoId);
+        if (p) downloadDataUrl(p.dataUrl, p.filename);
+      });
+      els.lightboxModal.addEventListener('click', (e) => {
+        if (e.target === els.lightboxModal) closeLightbox();
+      });
+
+      // Export & Clear controls
+      els.exportCsvBtn.addEventListener('click', exportCsv);
+      els.exportZipBtn.addEventListener('click', exportZip);
+      els.clearPhotosBtn.addEventListener('click', () => {
+        els.confirmModal.classList.remove('hidden');
+      });
+      els.cancelClearBtn.addEventListener('click', () => {
+        els.confirmModal.classList.add('hidden');
+      });
+      els.confirmClearBtn.addEventListener('click', () => {
+        state.photos = [];
+        els.confirmModal.classList.add('hidden');
+        renderGallery();
+        showToast('已清空记录列表', 'info');
+      });
+
+
+      // -------------------- PWA Service Worker --------------------
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker.register('./sw.js').catch(() => {});
+        });
+      }
+
+      // -------------------- Init --------------------
+      loadSettings();
+      updateStatusUI();
+      renderScheduleList();
+      renderGallery();
+    })();
+  </script>
+</body>
+</html>

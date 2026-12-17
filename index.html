@@ -248,6 +248,18 @@
               <option value="image/png">PNG (无损)</option>
             </select>
           </div>
+          <label class="sm:col-span-2 flex items-center justify-between gap-3 p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80 cursor-pointer">
+            <div class="min-w-0">
+              <div class="text-xs font-medium text-slate-200">拍照前 20 秒语音提醒</div>
+              <div class="text-[11px] text-slate-400">节点倒计时剩 20 秒时播报（节点不足 20 秒自动跳过）</div>
+            </div>
+            <div class="flex items-center gap-2.5 shrink-0">
+              <button id="testPreAlertBtn" type="button" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 text-xs font-medium border border-slate-700 transition">
+                试听
+              </button>
+              <input id="preAlertToggle" type="checkbox" checked class="w-4 h-4 accent-emerald-500 rounded" />
+            </div>
+          </label>
         </div>
       </section>
 
@@ -354,9 +366,9 @@
       let state = {
         expId: 'EXP-01',
         schedule: [
-          { id: 'pt-1', targetSec: 210, label: '3.5 分钟', note: '节点 1', captured: false },
-          { id: 'pt-2', targetSec: 630, label: '10.5 分钟', note: '节点 2', captured: false },
-          { id: 'pt-3', targetSec: 840, label: '14 分钟', note: '节点 3', captured: false }
+          { id: 'pt-1', targetSec: 210, label: '3.5 分钟', note: '节点 1', captured: false, preAlertPlayed: false },
+          { id: 'pt-2', targetSec: 630, label: '10.5 分钟', note: '节点 2', captured: false, preAlertPlayed: false },
+          { id: 'pt-3', targetSec: 840, label: '14 分钟', note: '节点 3', captured: false, preAlertPlayed: false }
         ],
         photos: [],
         timerStatus: 'idle', // idle | running | paused | completed
@@ -403,6 +415,8 @@
         watermarkToggle: document.getElementById('watermarkToggle'),
         autoDownloadToggle: document.getElementById('autoDownloadToggle'),
         soundToggle: document.getElementById('soundToggle'),
+        preAlertToggle: document.getElementById('preAlertToggle'),
+        testPreAlertBtn: document.getElementById('testPreAlertBtn'),
         formatSelect: document.getElementById('formatSelect'),
         scheduleSummary: document.getElementById('scheduleSummary'),
         addPointForm: document.getElementById('addPointForm'),
@@ -494,6 +508,7 @@
         try {
           const payload = {
             expId: state.expId,
+            preAlertEnabled: els.preAlertToggle.checked,
             schedule: state.schedule.map(s => ({ id: s.id, targetSec: s.targetSec, label: s.label, note: s.note }))
           };
           localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
@@ -509,6 +524,9 @@
             state.expId = parsed.expId.trim();
             els.expIdInput.value = state.expId;
           }
+          if (parsed && typeof parsed.preAlertEnabled === 'boolean') {
+            els.preAlertToggle.checked = parsed.preAlertEnabled;
+          }
           if (parsed && Array.isArray(parsed.schedule) && parsed.schedule.length > 0) {
             state.schedule = parsed.schedule
               .filter(s => typeof s.targetSec === 'number' && !isNaN(s.targetSec) && s.targetSec >= 0)
@@ -517,33 +535,125 @@
                 targetSec: s.targetSec,
                 label: s.label || formatTargetLabel(s.targetSec),
                 note: s.note || '',
-                captured: false
+                captured: false,
+                preAlertPlayed: false
               }))
               .sort((a, b) => a.targetSec - b.targetSec);
           }
         } catch (e) { /* ignore */ }
       }
 
-      // -------------------- Audio Beep (Web Audio API) --------------------
+      // -------------------- Audio Beep & Cloned 20s Voice (Web Audio API) --------------------
+      const PRE_ALERT_AUDIO_URL = './voice_20s.mp3';
       let audioCtx = null;
+      let preAlertRawBytes = null;
+      let preAlertBuffer = null;
+      let preAlertLoadingPromise = null;
+      let activePreAlertSource = null;
+      let fallbackPreAlertAudio = null;
+
+      function ensureAudioCtx() {
+        try {
+          const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+          if (!AudioContextClass) return null;
+          if (!audioCtx) audioCtx = new AudioContextClass();
+          if (audioCtx.state === 'suspended') {
+            audioCtx.resume().catch(() => {});
+          }
+          return audioCtx;
+        } catch (e) {
+          return null;
+        }
+      }
+
+      async function preloadPreAlertAudio() {
+        if (preAlertBuffer) return preAlertBuffer;
+        if (!preAlertLoadingPromise) {
+          preAlertLoadingPromise = (async () => {
+            try {
+              if (!preAlertRawBytes) {
+                const resp = await fetch(PRE_ALERT_AUDIO_URL);
+                if (!resp.ok) return null;
+                preAlertRawBytes = await resp.arrayBuffer();
+              }
+              const ctx = ensureAudioCtx();
+              if (ctx && preAlertRawBytes && !preAlertBuffer) {
+                preAlertBuffer = await ctx.decodeAudioData(preAlertRawBytes.slice(0));
+              }
+              return preAlertBuffer;
+            } catch (e) {
+              return null;
+            } finally {
+              preAlertLoadingPromise = null;
+            }
+          })();
+        }
+        return preAlertLoadingPromise;
+      }
+
+      function unlockPreAlertAudio() {
+        ensureAudioCtx();
+        preloadPreAlertAudio();
+        if (!fallbackPreAlertAudio) {
+          try {
+            fallbackPreAlertAudio = new Audio(PRE_ALERT_AUDIO_URL);
+            fallbackPreAlertAudio.preload = 'auto';
+          } catch (e) {}
+        }
+      }
+
+      async function playPreAlertVoice(forcePlay) {
+        if (!forcePlay && !els.preAlertToggle.checked) return;
+        try {
+          const ctx = ensureAudioCtx();
+          if (!preAlertBuffer) {
+            await preloadPreAlertAudio();
+          }
+          if (ctx && preAlertBuffer) {
+            if (ctx.state === 'suspended') {
+              await ctx.resume().catch(() => {});
+            }
+            if (activePreAlertSource) {
+              try { activePreAlertSource.stop(); } catch (e) {}
+              activePreAlertSource = null;
+            }
+            const source = ctx.createBufferSource();
+            source.buffer = preAlertBuffer;
+            source.connect(ctx.destination);
+            source.onended = () => {
+              if (activePreAlertSource === source) activePreAlertSource = null;
+            };
+            activePreAlertSource = source;
+            source.start(0);
+            return;
+          }
+        } catch (e) { /* fallback to HTMLAudioElement below */ }
+
+        try {
+          if (!fallbackPreAlertAudio) {
+            fallbackPreAlertAudio = new Audio(PRE_ALERT_AUDIO_URL);
+          }
+          fallbackPreAlertAudio.currentTime = 0;
+          await fallbackPreAlertAudio.play();
+        } catch (e) { /* ignore audio errors */ }
+      }
+
       function playShutterBeep() {
         if (!els.soundToggle.checked) return;
         try {
-          const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-          if (!AudioContextClass) return;
-          if (!audioCtx) audioCtx = new AudioContextClass();
-          if (audioCtx.state === 'suspended') audioCtx.resume();
-          const osc = audioCtx.createOscillator();
-          const gain = audioCtx.createGain();
+          const ctx = ensureAudioCtx();
+          if (!ctx) return;
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
           osc.type = 'sine';
-          osc.frequency.setValueAtTime(1046, audioCtx.currentTime);
-          osc.frequency.exponentialRampToValueAtTime(1568, audioCtx.currentTime + 0.08);
-          gain.gain.setValueAtTime(0.14, audioCtx.currentTime);
-          gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.14);
+          osc.frequency.setValueAtTime(1046, ctx.currentTime);
+          osc.frequency.exponentialRampToValueAtTime(1568, ctx.currentTime + 0.08);
+          gain.gain.setValueAtTime(0.14, ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.14);
           osc.connect(gain);
-          gain.connect(audioCtx.destination);
+          gain.connect(ctx.destination);
           osc.start();
-          osc.stop(audioCtx.currentTime + 0.15);
+          osc.stop(ctx.currentTime + 0.15);
         } catch (e) { /* ignore audio errors */ }
       }
 
@@ -891,12 +1001,30 @@
         for (const item of state.schedule) {
           if (!item.captured && elapsedSec >= item.targetSec) {
             item.captured = true;
+            item.preAlertPlayed = true;
             capturedAny = true;
             capturePhoto({
               targetSec: item.targetSec,
               tag: `计划 ${item.label}`,
               note: item.note
             });
+          }
+        }
+
+        let triggeredPreAlert = false;
+        for (const item of state.schedule) {
+          if (item.captured || item.preAlertPlayed) continue;
+          if (item.targetSec < 20) {
+            item.preAlertPlayed = true;
+            continue;
+          }
+          if (elapsedSec >= item.targetSec - 20) {
+            item.preAlertPlayed = true;
+            if (!triggeredPreAlert && els.preAlertToggle.checked) {
+              triggeredPreAlert = true;
+              playPreAlertVoice(false);
+              showToast(`还有 20 秒拍照：${item.label}${item.note ? ' (' + item.note + ')' : ''}`, 'info');
+            }
           }
         }
 
@@ -925,9 +1053,10 @@
           showToast('请先开启真实相机或模拟相机', 'warn');
           return;
         }
+        unlockPreAlertAudio();
         if (state.timerStatus === 'completed') {
           state.accumulatedMs = 0;
-          state.schedule.forEach(s => { s.captured = false; });
+          state.schedule.forEach(s => { s.captured = false; s.preAlertPlayed = false; });
           renderScheduleList();
         }
         state.startTimeMs = Date.now();
@@ -964,7 +1093,7 @@
         state.timerStatus = 'idle';
         state.accumulatedMs = 0;
         state.startTimeMs = 0;
-        state.schedule.forEach(s => { s.captured = false; });
+        state.schedule.forEach(s => { s.captured = false; s.preAlertPlayed = false; });
         releaseWakeLock();
         updateStatusUI();
         renderScheduleList();
@@ -1169,6 +1298,18 @@
       els.pauseTimerBtn.addEventListener('click', pauseTimer);
       els.resetTimerBtn.addEventListener('click', resetTimer);
 
+      els.preAlertToggle.addEventListener('change', () => {
+        if (els.preAlertToggle.checked) unlockPreAlertAudio();
+        saveSettings();
+      });
+      els.testPreAlertBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        unlockPreAlertAudio();
+        playPreAlertVoice(true);
+        showToast('正在试听拍照前 20 秒语音提醒', 'info');
+      });
+
       els.manualSnapBtn.addEventListener('click', () => {
         capturePhoto({ targetSec: null, tag: '手动补拍', note: '人工触发' });
       });
@@ -1185,12 +1326,15 @@
         const note = els.timeNoteInput.value.trim();
 
         const elapsedSec = getElapsedMs() / 1000;
+        const alreadyCaptured = state.timerStatus !== 'idle' && targetSec <= elapsedSec;
+        const skipPreAlert = alreadyCaptured || targetSec < 20 || (state.timerStatus !== 'idle' && elapsedSec > targetSec - 19);
         state.schedule.push({
           id: 'pt-' + Date.now() + '-' + Math.random().toString(36).slice(2, 5),
           targetSec: targetSec,
           label: formatTargetLabel(targetSec),
           note: note,
-          captured: state.timerStatus !== 'idle' && targetSec <= elapsedSec
+          captured: alreadyCaptured,
+          preAlertPlayed: skipPreAlert
         });
         els.timeValueInput.value = '';
         els.timeNoteInput.value = '';
@@ -1217,7 +1361,8 @@
             targetSec: sec,
             label: formatTargetLabel(sec),
             note: `节点 ${idx + 1}`,
-            captured: false
+            captured: false,
+            preAlertPlayed: false
           };
         }).sort((a, b) => a.targetSec - b.targetSec);
         els.batchInput.value = '';
@@ -1228,9 +1373,9 @@
 
       els.presetExampleBtn.addEventListener('click', () => {
         state.schedule = [
-          { id: 'pt-ex1', targetSec: 210, label: '3.5 分钟', note: '节点 1', captured: false },
-          { id: 'pt-ex2', targetSec: 630, label: '10.5 分钟', note: '节点 2', captured: false },
-          { id: 'pt-ex3', targetSec: 840, label: '14 分钟', note: '节点 3', captured: false }
+          { id: 'pt-ex1', targetSec: 210, label: '3.5 分钟', note: '节点 1', captured: false, preAlertPlayed: false },
+          { id: 'pt-ex2', targetSec: 630, label: '10.5 分钟', note: '节点 2', captured: false, preAlertPlayed: false },
+          { id: 'pt-ex3', targetSec: 840, label: '14 分钟', note: '节点 3', captured: false, preAlertPlayed: false }
         ];
         saveSettings();
         renderScheduleList();
@@ -1239,9 +1384,9 @@
 
       els.presetQuickTestBtn.addEventListener('click', () => {
         state.schedule = [
-          { id: 'pt-qt1', targetSec: 5, label: '5 秒', note: '测试 1', captured: false },
-          { id: 'pt-qt2', targetSec: 10, label: '10 秒', note: '测试 2', captured: false },
-          { id: 'pt-qt3', targetSec: 15, label: '15 秒', note: '测试 3', captured: false }
+          { id: 'pt-qt1', targetSec: 5, label: '5 秒', note: '测试 1', captured: false, preAlertPlayed: false },
+          { id: 'pt-qt2', targetSec: 10, label: '10 秒', note: '测试 2', captured: false, preAlertPlayed: false },
+          { id: 'pt-qt3', targetSec: 15, label: '15 秒', note: '测试 3', captured: false, preAlertPlayed: false }
         ];
         saveSettings();
         renderScheduleList();
@@ -1258,7 +1403,8 @@
           targetSec: 0,
           label: '0 分钟 (初始)',
           note: '基准对照',
-          captured: false
+          captured: false,
+          preAlertPlayed: false
         });
         saveSettings();
         renderScheduleList();
@@ -1344,6 +1490,7 @@
 
       // -------------------- Init --------------------
       loadSettings();
+      preloadPreAlertAudio();
       updateStatusUI();
       renderScheduleList();
       renderGallery();

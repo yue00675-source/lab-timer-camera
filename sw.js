@@ -1,5 +1,5 @@
-const CACHE_NAME = 'lab-timer-camera-pwa-v1';
-const CORE_ASSETS = ['./', './index.html', './manifest.webmanifest', './icon.svg'];
+const CACHE_NAME = 'lab-timer-camera-pwa-v2';
+const CORE_ASSETS = ['./', './index.html', './manifest.webmanifest', './icon.svg', './voice_20s.mp3'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -19,6 +19,20 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
+  if (event.request.mode === 'navigate') {
+    event.respondWith(
+      fetch(event.request)
+        .then((resp) => {
+          if (resp && resp.status === 200) {
+            const clone = resp.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
+          }
+          return resp;
+        })
+        .catch(() => caches.match(event.request).then((c) => c || caches.match('./index.html')))
+    );
+    return;
+  }
   event.respondWith(
     caches.match(event.request).then((cached) => {
       const networkFetch = fetch(event.request)

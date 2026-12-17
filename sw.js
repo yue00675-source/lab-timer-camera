@@ -1,5 +1,5 @@
-const CACHE_NAME = 'lab-timer-camera-pwa-v2';
-const CORE_ASSETS = ['./', './index.html', './manifest.webmanifest', './icon.svg', './voice_20s.mp3'];
+const CACHE_NAME = 'lab-timer-camera-pwa-v3';
+const CORE_ASSETS = ['./', './index.html', './manifest.webmanifest', './icon.svg', './voice_20s.mp3?v=3'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
